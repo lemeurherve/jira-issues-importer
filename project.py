@@ -156,6 +156,7 @@ class Project:
         # Apply Jira URL rewriting to the entire body
         body = replace_jira_urls_with_redirection_service(self, body)
         body = replace_plain_jira_keys_with_links(self, body)
+        description = body
 
         ## imported issue details block
         # metadata: original author & link
@@ -221,8 +222,10 @@ class Project:
         body += '\n<li><b>watchers</b>: ' + str(item.watches)
         body += '\n<li><b>imported</b>: ' + self.current_datetime
         body += '\n</ul></i>'
+        raw_block = ''
         if item.description.text is not None:
-            body += '\n<details><summary>Raw content of original issue</summary>\n\n<pre>\n' + item.description.text.replace('<br/>', '') + '</pre>\n</details>'
+            raw_block = '\n<details><summary>Raw content of original issue</summary>\n\n<pre>\n' + item.description.text.replace('<br/>', '') + '</pre>\n</details>'
+            body += raw_block
 
         ## End of issue details block
         body += '\n</details>'
@@ -297,6 +300,10 @@ class Project:
 
         # Put hidden refs on top of body
         body = hidden_refs + '\n\n' + body
+        body = self._fit_to_github_limit(
+            body, description, raw_block,
+            f'\n<i>Raw content of original issue omitted as it is too long for GitHub, see the <a href="{issue_url}">original issue</a>.</i>',
+            issue_url, item.key.text)
 
         # _ keys are only there for gathering import data
         self._project['Issues'].append({'title': item.title.text,
@@ -451,14 +458,13 @@ class Project:
                     comment_text = replace_plain_jira_keys_with_links(self, comment_text)
 
                     comment_raw = raw_html.replace('<br/>', '')
-                    if len(comment_raw_details) < 65000:
-                        comment_raw_details = (
-                            f'<li><details><summary><i>Raw content of original comment:</i></summary>\n\n'
-                            f'<pre>\n'
-                            f'{comment_raw}\n'
-                            f'</pre>\n'
-                            f'</details>\n'
-                        )
+                    comment_raw_details = (
+                        f'<li><details><summary><i>Raw content of original comment:</i></summary>\n\n'
+                        f'<pre>\n'
+                        f'{comment_raw}\n'
+                        f'</pre>\n'
+                        f'</details>\n'
+                    )
                 comment_body = (
                     f'<details><summary><i>{comment_author}:</i></summary>\n\n'
                     f'<ul>\n'
@@ -476,6 +482,11 @@ class Project:
                     f'<!-- [jira_comment_id={comment_id}] -->\n'
                     f'<!-- [comment_author={comment_username}] -->\n'
                 ) + comment_body
+                comment_url = f'{item.link.text}?focusedId={comment_id}&page=com.atlassian.jira.plugin.system.issuetabpanels%3Acomment-tabpanel#comment-{comment_id}'
+                comment_body = self._fit_to_github_limit(
+                    comment_body, comment_text, comment_raw_details,
+                    f'<li><i>Raw content of original comment omitted as it is too long for GitHub, see the <a href="{comment_url}">original comment</a>.</i>\n',
+                    comment_url, f'{item.key.text} comment {comment_id}')
 
                 self._project['Issues'][-1]['comments'].append({
                     "created_at": self._convert_to_iso(comment.get('created')),
@@ -536,6 +547,39 @@ class Project:
             if customfield.get('key') == 'com.pyxis.greenhopper.jira:gh-epic-link':
                 return customfield.customfieldvalues.customfieldvalue
         return None
+
+    # GitHub rejects issue and comment bodies over 65536 characters; keep a margin as GitHub
+    # may count some characters (e.g. emoji) differently from Python
+    _GITHUB_BODY_LIMIT = 60000
+
+    def _fit_to_github_limit(self, body, content, raw_block, raw_omitted_txt, original_url, what):
+        """
+        Shrinks body to fit in GitHub's size limit: first replaces raw_block (the raw Jira content)
+        with raw_omitted_txt, then truncates content (the converted Jira text) with a link to the original.
+        """
+        limit = Project._GITHUB_BODY_LIMIT
+        if len(body) <= limit:
+            return body
+        original_length = len(body)
+        if raw_block and raw_block in body:
+            body = body.replace(raw_block, raw_omitted_txt, 1)
+        if len(body) > limit and content and content in body:
+            note = (f'\n\n<i>[Truncated as it is too long for GitHub, see the '
+                    f'<a href="{original_url}">original in Jira</a> for the full content.]</i>\n')
+            excess = len(body) - limit
+            truncated = content[:max(len(content) - excess - len(note) - 100, 0)]
+            # Close blocks left open by the cut so they don't swallow the rest of the body
+            closing = ''
+            if truncated.count('```') % 2 == 1:
+                closing += '\n```'
+            for tag in ('pre', 'code', 'table', 'details'):
+                opened = len(re.findall(rf'<{tag}[\s>]', truncated)) - truncated.count(f'</{tag}>')
+                closing += f'</{tag}>' * max(opened, 0)
+            body = body.replace(content, truncated + closing + note, 1)
+        if len(body) > limit:
+            body = body[:limit]
+        print(f'{what}: body shortened from {original_length} to {len(body)} characters to fit GitHub\'s limit')
+        return body
 
     def _htmlentitydecode(self, s):
         if s is None:
