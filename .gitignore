@@ -114,3 +114,7 @@ combined-unique-watchers-emails.txt
 combined-watchers-usernames-and-emails.txt
 jira-to-github-mapping_*.json
 epic-stats-*.txt
+
+# Batched component mapping files
+components-*.txt
+!components.txt.example

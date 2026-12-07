@@ -21,6 +21,83 @@ class Importer:
     _PLACEHOLDER_PREFIX = "@PSTART"
     _PLACEHOLDER_SUFFIX = "@PEND"
     _DEFAULT_TIME_OUT = 120.0
+    _MAX_RETRIES = 10
+    _MAX_BACKOFF_SECONDS = 300
+    _RETRYABLE_SERVER_ERRORS = (500, 502, 503, 504)
+
+    @staticmethod
+    def _response_body(response):
+        try:
+            return response.json()
+        except ValueError:
+            return response.text
+
+    @staticmethod
+    def _rate_limit_wait_seconds(response):
+        """
+        Returns how long to wait before retrying if the response is a GitHub rate limit
+        (primary or secondary), otherwise None.
+        GitHub answers rate limits with 403 or 429, see
+        https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit
+        """
+        if response.status_code not in (403, 429):
+            return None
+        retry_after = response.headers.get('retry-after')
+        if retry_after is not None:
+            try:
+                return max(int(retry_after), 1)
+            except ValueError:
+                pass
+        if response.headers.get('x-ratelimit-remaining') == '0':
+            reset = response.headers.get('x-ratelimit-reset')
+            if reset is not None:
+                try:
+                    return max(int(reset) - int(time.time()), 0) + 5
+                except ValueError:
+                    pass
+            return 60
+        if response.status_code == 429 or 'rate limit' in response.text.lower():
+            # Secondary rate limit without a hint: GitHub asks to wait at least a minute
+            return 60
+        # A 403 that is not a rate limit (e.g. missing permission) won't fix itself
+        return None
+
+    def _request_with_retry(self, method, url, **kwargs):
+        """
+        Sends a request to GitHub, retrying on rate limits, transient server errors and
+        connection problems. Returns the last response; raises if the connection keeps failing.
+        """
+        kwargs.setdefault('headers', self.headers)
+        kwargs.setdefault('timeout', Importer._DEFAULT_TIME_OUT)
+        for attempt in range(1, Importer._MAX_RETRIES + 1):
+            last_attempt = attempt == Importer._MAX_RETRIES
+            try:
+                response = requests.request(method, url, **kwargs)
+            except (requests.ConnectionError, requests.Timeout) as e:
+                if last_attempt:
+                    raise
+                wait = min(10 * 2 ** (attempt - 1), Importer._MAX_BACKOFF_SECONDS)
+                print(f'{method} {url} failed with {type(e).__name__}: {e}; '
+                      f'retrying in {wait}s (attempt {attempt}/{Importer._MAX_RETRIES})')
+                time.sleep(wait)
+                continue
+
+            wait = Importer._rate_limit_wait_seconds(response)
+            reason = 'rate limited'
+            if wait is None and response.status_code in Importer._RETRYABLE_SERVER_ERRORS:
+                wait = min(10 * 2 ** (attempt - 1), Importer._MAX_BACKOFF_SECONDS)
+                reason = 'server error'
+            if wait is None or last_attempt:
+                return response
+
+            print(f'{method} {url} returned HTTP {response.status_code} ({reason}): '
+                  f'{Importer._response_body(response)}; '
+                  f'retrying in {wait}s (attempt {attempt}/{Importer._MAX_RETRIES})')
+            if method == 'POST' and reason == 'server error':
+                print('WARNING: GitHub may have accepted the failed POST; '
+                      'check for a duplicate issue if this import ends up created twice')
+            time.sleep(wait)
+        return response
 
     def __init__(self, project):
         self.project = project
@@ -456,8 +533,7 @@ class Importer:
 
             return FakeResponse({'url': 'dry_run'})
 
-        response = requests.post(issue_url, json=issue_data, headers=self.headers,
-            timeout=Importer._DEFAULT_TIME_OUT)
+        response = self._request_with_retry('POST', issue_url, json=issue_data)
         if response.status_code == 202:
             return response
         elif response.status_code == 422:
@@ -468,7 +544,7 @@ class Importer:
         else:
             raise RuntimeError(
                 "Failed to POST issue at {}: '{}' due to unexpected HTTP status code: {}\nerrors:\n{}"
-                .format(issue_url, issue['title'], response.status_code, response.json())
+                .format(issue_url, issue['title'], response.status_code, Importer._response_body(response))
             )
 
     def wait_for_issue_creation(self, status_url):
@@ -484,14 +560,17 @@ class Importer:
 
         while True:  # keep checking until status is something other than 'pending'
             time.sleep(3)
-            response = requests.get(status_url, headers=self.headers, 
-                timeout=Importer._DEFAULT_TIME_OUT)
+            response = self._request_with_retry('GET', status_url)
             if response.status_code == 404:
                 continue
             elif response.status_code != 200:
                 raise RuntimeError(
-                    "Failed to check GitHub issue import status url: {} due to unexpected HTTP status code: {}"
-                    .format(status_url, response.status_code)
+                    "Failed to check GitHub issue import status url: {} due to unexpected HTTP status code: {}\n"
+                    "headers: {}\nbody: {}"
+                    .format(status_url, response.status_code,
+                            {k: v for k, v in response.headers.items()
+                             if k.lower().startswith(('x-ratelimit', 'retry-after', 'x-github-request-id'))},
+                            Importer._response_body(response))
                 )
 
             status = response.json()['status']
