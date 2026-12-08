@@ -2,6 +2,9 @@
 
 set -e -o pipefail
 
+# shellcheck source=gh-retry.sh
+source "$(dirname "${BASH_SOURCE[0]}")/gh-retry.sh"
+
 # Run this over repository to add GitHub autolink: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/configuring-autolinks-to-reference-external-resources
 
 : "${JIRA_MIGRATION_JIRA_PROJECT_NAME:? Missing Jira project name (e.g., JENKINS)}"
@@ -27,7 +30,7 @@ fi
 github_repo="${OWNER}/${REPO}"
 key_prefix="${JIRA_MIGRATION_JIRA_PROJECT_NAME}-"
 
-all_autolinks="$(gh repo autolink list --repo "${github_repo}" --json id,isAlphanumeric,keyPrefix,urlTemplate)"
+all_autolinks="$(gh_retry repo autolink list --repo "${github_repo}" --json id,isAlphanumeric,keyPrefix,urlTemplate)"
 all_key_prefixes="$(echo "${all_autolinks}" | jq '.[].keyPrefix')"
 existing_autolink_id=""
 if [[ "${all_key_prefixes}" == *"${key_prefix}"* ]]; then
@@ -43,7 +46,7 @@ if [[ "${JIRA_MIGRATION_REPLACE_EXISTING_GITHUB_AUTOLINK}" == "false" && -n "${e
 fi
 
 if [[ -n "${existing_autolink_id}" ]]; then
-  gh repo autolink delete "${existing_autolink_id}" --repo "${github_repo}" --yes
+  gh_retry repo autolink delete "${existing_autolink_id}" --repo "${github_repo}" --yes
 fi
 
-gh repo autolink create "${key_prefix}" "${JIRA_MIGRATION_REDIRECTION_SERVICE}/${key_prefix}<num>" --numeric --repo "${github_repo}"
+gh_retry repo autolink create "${key_prefix}" "${JIRA_MIGRATION_REDIRECTION_SERVICE}/${key_prefix}<num>" --numeric --repo "${github_repo}"

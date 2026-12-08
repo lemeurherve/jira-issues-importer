@@ -2,6 +2,9 @@
 
 set -e -o pipefail
 
+# shellcheck source=gh-retry.sh
+source "$(dirname "${BASH_SOURCE[0]}")/gh-retry.sh"
+
 # Run this over issues to:
 # - convert issues to the right type and remove labels
 
@@ -9,7 +12,7 @@ OWNER=${1:-timja-org}
 REPO=${2:-jenkins-gh-issues-poc-11-04}
 
 echo "Fetching all issues from ${OWNER}/${REPO}"
-ALL_ISSUES=$(gh issue list -R ${OWNER}/${REPO} --limit 20000 --state=all --json number,labels)
+ALL_ISSUES=$(gh_retry issue list -R ${OWNER}/${REPO} --limit 20000 --state=all --json number,labels)
 echo "Fetched all issues"
 
 # Function to process issues with a specific label and type
@@ -32,8 +35,8 @@ process_issue_type() {
 
   while IFS= read -r ISSUE_CHECKING; do
     echo "Checking $ISSUE_CHECKING"
-    gh api -X PATCH repos/$OWNER/$REPO/issues/$ISSUE_CHECKING --field type="$type" > /dev/null
-    gh issue edit --remove-label "$label" -R ${OWNER}/${REPO} "${ISSUE_CHECKING}"
+    gh_retry api -X PATCH repos/$OWNER/$REPO/issues/$ISSUE_CHECKING --field type="$type" > /dev/null
+    gh_retry issue edit --remove-label "$label" -R ${OWNER}/${REPO} "${ISSUE_CHECKING}"
     sleep 2
 
   done <<< "${ALL_ISSUE_NUMBERS}"

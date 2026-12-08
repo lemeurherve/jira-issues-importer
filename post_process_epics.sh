@@ -2,6 +2,9 @@
 
 set -e -o pipefail
 
+# shellcheck source=gh-retry.sh
+source "$(dirname "${BASH_SOURCE[0]}")/gh-retry.sh"
+
 # Run this over issues to:
 # - add epic children to epics
 
@@ -44,7 +47,7 @@ while IFS= read -r ISSUE_CHECKING; do
   fi
   echo "---"
   echo "Checking ${github_issues_link}/${ISSUE_CHECKING}"
-  BODY=$(gh issue view -R "${github_repo}" "${ISSUE_CHECKING}" --json 'body' --jq '.body')
+  BODY=$(gh_retry issue view -R "${github_repo}" "${ISSUE_CHECKING}" --json 'body' --jq '.body')
   
   if [ -n "$BODY" ]
   then
@@ -102,11 +105,11 @@ while IFS= read -r ISSUE_CHECKING; do
         fi
       }
       # issue type (no cli support https://github.com/cli/cli/issues/9696)
-      gh api -X PATCH "repos/${PARENT_REPO_SLUG}/issues/${EPIC_ISSUE_NUMBER}" --field type=Epic > /dev/null || true
+      gh_retry api -X PATCH "repos/${PARENT_REPO_SLUG}/issues/${EPIC_ISSUE_NUMBER}" --field type=Epic > /dev/null || true
       # delete epic label if any
-      if gh issue view -R "${PARENT_REPO_SLUG}" "${EPIC_ISSUE_NUMBER}" --json labels --jq '.labels[].name' | grep -q -w -e 'epic' -e 'jira-type:epic'; then
-        gh issue edit --remove-label 'epic' -R "${PARENT_REPO_SLUG}" "${EPIC_ISSUE_NUMBER}" || true
-        gh issue edit --remove-label 'jira-type:epic' -R "${PARENT_REPO_SLUG}" "${EPIC_ISSUE_NUMBER}" || true
+      if gh_retry issue view -R "${PARENT_REPO_SLUG}" "${EPIC_ISSUE_NUMBER}" --json labels --jq '.labels[].name' | grep -q -w -e 'epic' -e 'jira-type:epic'; then
+        gh_retry issue edit --remove-label 'epic' -R "${PARENT_REPO_SLUG}" "${EPIC_ISSUE_NUMBER}" || true
+        gh_retry issue edit --remove-label 'jira-type:epic' -R "${PARENT_REPO_SLUG}" "${EPIC_ISSUE_NUMBER}" || true
       else
         echo 'No epic label found'
       fi
