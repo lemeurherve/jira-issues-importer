@@ -21,6 +21,10 @@ class Importer:
     _PLACEHOLDER_PREFIX = "@PSTART"
     _PLACEHOLDER_SUFFIX = "@PEND"
     _DEFAULT_TIME_OUT = 120.0
+    # (connect, read) timeouts for the issue import calls: a stalled connection fails fast and is retried
+    _IMPORT_REQUEST_TIME_OUT = (15, 60)
+    # How long to wait for GitHub to finish an issue import before giving up
+    _IMPORT_STATUS_TIME_OUT_SECONDS = int(os.getenv('JIRA_MIGRATION_IMPORT_STATUS_TIMEOUT', 600))
     _MAX_RETRIES = 10
     _MAX_BACKOFF_SECONDS = 300
     _RETRYABLE_SERVER_ERRORS = (500, 502, 503, 504)
@@ -68,7 +72,7 @@ class Importer:
         connection problems. Returns the last response; raises if the connection keeps failing.
         """
         kwargs.setdefault('headers', self.headers)
-        kwargs.setdefault('timeout', Importer._DEFAULT_TIME_OUT)
+        kwargs.setdefault('timeout', Importer._IMPORT_REQUEST_TIME_OUT)
         for attempt in range(1, Importer._MAX_RETRIES + 1):
             last_attempt = attempt == Importer._MAX_RETRIES
             try:
@@ -558,10 +562,25 @@ class Importer:
             self._dry_run_issue_counter += -1
             return FakeResponse({'issue_url': f'dry_run/{fake_id}'})
 
+        started = time.monotonic()
+        last_report = started
+        last_state = None
         while True:  # keep checking until status is something other than 'pending'
+            now = time.monotonic()
+            if now - started > Importer._IMPORT_STATUS_TIME_OUT_SECONDS:
+                raise RuntimeError(
+                    "Timed out after {}s waiting for GitHub to import the issue (last state: {}). "
+                    "Check {} to see if it was imported before resuming"
+                    .format(Importer._IMPORT_STATUS_TIME_OUT_SECONDS, last_state, status_url)
+                )
+            if now - last_report >= 30:
+                print(f'Still waiting for GitHub to import the issue after {int(now - started)}s '
+                      f'(last state: {last_state}): {status_url}')
+                last_report = now
             time.sleep(3)
             response = self._request_with_retry('GET', status_url)
             if response.status_code == 404:
+                last_state = 'HTTP 404'
                 continue
             elif response.status_code != 200:
                 raise RuntimeError(
@@ -574,6 +593,7 @@ class Importer:
                 )
 
             status = response.json()['status']
+            last_state = status
             if status != 'pending':
                 break
 

@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 
 from collections import namedtuple
+import faulthandler
 import os
 import os.path
+import signal
 from project import Project
 from importer import Importer
 from labelcolourselector import LabelColourSelector
 from utils import read_xml_files
 from config import load_config
 from datetime import datetime
+
+# If the import looks stuck, `kill -USR1 <pid>` prints where every thread is without stopping it
+faulthandler.register(signal.SIGUSR1, all_threads=True)
 
 now = datetime.now()
 
