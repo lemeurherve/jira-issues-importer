@@ -21,7 +21,7 @@ gh_retry() {
       return 0
     fi
     if [ "$attempt" -ge "$max_attempts" ] || ! grep -q -i -E \
-      'HTTP (429|5[0-9][0-9])|status code:? (429|5[0-9][0-9])|bad gateway|service unavailable|gateway time-?out|internal server error|rate limit|no server is currently available|timeout|timed out|connection reset|connection refused|unexpected EOF|TLS handshake|no such host' \
+      'HTTP (429|5[0-9][0-9])|status code:? (429|5[0-9][0-9])|bad gateway|service unavailable|gateway time-?out|internal server error|something went wrong while executing your query|rate limit|no server is currently available|timeout|timed out|connection reset|connection refused|unexpected EOF|TLS handshake|no such host' \
       "$err_file"; then
       rm -f "$err_file"
       return "$status"
