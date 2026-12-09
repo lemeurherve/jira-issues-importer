@@ -23,8 +23,14 @@ class Importer:
     _DEFAULT_TIME_OUT = 120.0
     # (connect, read) timeouts for the issue import calls: a stalled connection fails fast and is retried
     _IMPORT_REQUEST_TIME_OUT = (15, 60)
-    # How long to wait for GitHub to finish an issue import before giving up
-    _IMPORT_STATUS_TIME_OUT_SECONDS = int(os.getenv('JIRA_MIGRATION_IMPORT_STATUS_TIMEOUT', 600))
+    # GitHub sometimes leaves an issue import 'pending' forever. After this long the issue is submitted
+    # again (GitHub has no way to cancel the stuck import, so all submissions keep being watched and
+    # the first one imported is used), up to _IMPORT_MAX_SUBMISSIONS times in total.
+    _IMPORT_RESUBMIT_AFTER_SECONDS = int(os.getenv('JIRA_MIGRATION_IMPORT_RESUBMIT_AFTER', 180))
+    _IMPORT_MAX_SUBMISSIONS = int(os.getenv('JIRA_MIGRATION_IMPORT_MAX_SUBMISSIONS', 3))
+    # Every resubmitted import and every POST retried after a server error is recorded here, as either
+    # may end up creating a duplicate issue: check them with ./check_import_duplicates.py
+    POSSIBLE_DUPLICATES_LOG = os.path.join('logs', 'possible-duplicate-imports.tsv')
     _MAX_RETRIES = 10
     _MAX_BACKOFF_SECONDS = 300
     _RETRYABLE_SERVER_ERRORS = (500, 502, 503, 504)
@@ -100,6 +106,10 @@ class Importer:
             if method == 'POST' and reason == 'server error':
                 print('WARNING: GitHub may have accepted the failed POST; '
                       'check for a duplicate issue if this import ends up created twice')
+                current = getattr(self, '_current_import', None)
+                if current:
+                    self._log_possible_duplicate(current['jira_key'], f'post-retried-after-http-{response.status_code}',
+                                                 '', 'unknown', current['title'])
             time.sleep(wait)
         return response
 
@@ -481,9 +491,11 @@ class Importer:
         jira_key = issue['key']
         del issue['key']
 
-        response = self.upload_github_issue(issue, comments, jira_key)
-        status_url = response.json()['url']
-        gh_issue_url = self.wait_for_issue_creation(status_url).json()['issue_url']
+        self._current_import = {'jira_key': jira_key, 'title': issue.get('title', '')}
+        try:
+            gh_issue_url = self._import_with_resubmission(issue, comments, jira_key)
+        finally:
+            self._current_import = None
         gh_issue_id = int(gh_issue_url.split('/')[-1])
         issue['github_issue_id'] = gh_issue_id
         issue['jira_issue_key'] = jira_key
@@ -494,6 +506,49 @@ class Importer:
             f.write(jira_gh)
         with open(self.jira_to_complete_github_txt_mapping, 'a') as f:
             f.write(jira_complete_gh)
+
+    def _log_possible_duplicate(self, jira_key, reason, status_url, outcome, title):
+        """Appends a row to the possible duplicates log, see POSSIBLE_DUPLICATES_LOG"""
+        path = Importer.POSSIBLE_DUPLICATES_LOG
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        new_file = not os.path.exists(path)
+        repo = f'{self.project.config.github_account}/{self.project.config.github_repo}'
+        with open(path, 'a', encoding='utf-8') as f:
+            if new_file:
+                f.write('logged_at\trepo\tjira_key\treason\tstatus_url\toutcome\ttitle\n')
+            clean_title = ' '.join(str(title).split())
+            f.write(f'{time.strftime("%Y-%m-%dT%H:%M:%S")}\t{repo}\t{jira_key}\t{reason}\t{status_url}\t{outcome}\t{clean_title}\n')
+
+    def _import_with_resubmission(self, issue, comments, jira_key):
+        """
+        Submits the issue import and waits for it, submitting it again if GitHub leaves it pending
+        for longer than _IMPORT_RESUBMIT_AFTER_SECONDS. Returns the API URL of the imported issue.
+        """
+        status_urls = []
+        winner = None
+        try:
+            while True:
+                response = self.upload_github_issue(issue, comments, jira_key)
+                status_urls.append(response.json()['url'])
+                result = self.wait_for_issue_creation(status_urls, Importer._IMPORT_RESUBMIT_AFTER_SECONDS)
+                if result is not None:
+                    winner, imported = result
+                    return imported.json()['issue_url']
+                if len(status_urls) >= Importer._IMPORT_MAX_SUBMISSIONS:
+                    raise RuntimeError(
+                        "GitHub left all {} submissions of {} pending (waited {}s after each). Check these "
+                        "status urls to see if any was imported before resuming:\n{}"
+                        .format(len(status_urls), jira_key, Importer._IMPORT_RESUBMIT_AFTER_SECONDS,
+                                '\n'.join(status_urls)))
+                print(f'WARNING: GitHub has left the import of {jira_key} pending for '
+                      f'{Importer._IMPORT_RESUBMIT_AFTER_SECONDS}s, submitting it again '
+                      f'(submission {len(status_urls) + 1}/{Importer._IMPORT_MAX_SUBMISSIONS}); '
+                      f'recorded in {Importer.POSSIBLE_DUPLICATES_LOG}')
+        finally:
+            if len(status_urls) > 1:
+                for url in status_urls:
+                    self._log_possible_duplicate(jira_key, 'resubmitted-after-pending', url,
+                                                 'used' if url == winner else 'not-used', issue.get('title', ''))
 
     def upload_github_issue(self, issue, comments, jira_key):
         """
@@ -551,65 +606,63 @@ class Importer:
                 .format(issue_url, issue['title'], response.status_code, Importer._response_body(response))
             )
 
-    def wait_for_issue_creation(self, status_url):
+    def wait_for_issue_creation(self, status_urls, timeout_seconds):
         """
-        Check the status of a GitHub issue import.
-        If the status is 'pending', it sleeps, then rechecks until the status is
-        either 'imported' or 'failed'.
+        Checks the status of one or more submissions of the same GitHub issue import until one of them
+        is 'imported', and returns (status_url, response) for it.
+        A submission that 'failed' stops being checked; if all of them failed, raises with the errors.
+        Returns None if none was imported within timeout_seconds (the newest submission gets the full time).
         """
         if self.project.config.dry_run:
             fake_id = self._dry_run_issue_counter
             self._dry_run_issue_counter += -1
-            return FakeResponse({'issue_url': f'dry_run/{fake_id}'})
+            return status_urls[-1], FakeResponse({'issue_url': f'dry_run/{fake_id}'})
 
+        states = {url: None for url in status_urls}
+        failures = {}
         started = time.monotonic()
         last_report = started
-        last_state = None
-        while True:  # keep checking until status is something other than 'pending'
+        while True:  # keep checking until a submission is imported, all failed, or time is up
             now = time.monotonic()
-            if now - started > Importer._IMPORT_STATUS_TIME_OUT_SECONDS:
-                raise RuntimeError(
-                    "Timed out after {}s waiting for GitHub to import the issue (last state: {}). "
-                    "Check {} to see if it was imported before resuming"
-                    .format(Importer._IMPORT_STATUS_TIME_OUT_SECONDS, last_state, status_url)
-                )
+            if now - started > timeout_seconds:
+                return None
             if now - last_report >= 30:
-                print(f'Still waiting for GitHub to import the issue after {int(now - started)}s '
-                      f'(last state: {last_state}): {status_url}')
+                print(f'Still waiting for GitHub to import the issue after {int(now - started)}s: '
+                      + ', '.join(f'{url} ({state})' for url, state in states.items()))
                 last_report = now
             time.sleep(3)
-            response = self._request_with_retry('GET', status_url)
-            if response.status_code == 404:
-                last_state = 'HTTP 404'
-                continue
-            elif response.status_code != 200:
+            for status_url in [url for url in states if url not in failures]:
+                response = self._request_with_retry('GET', status_url)
+                if response.status_code == 404:
+                    states[status_url] = 'HTTP 404'
+                    continue
+                elif response.status_code != 200:
+                    raise RuntimeError(
+                        "Failed to check GitHub issue import status url: {} due to unexpected HTTP status code: {}\n"
+                        "headers: {}\nbody: {}"
+                        .format(status_url, response.status_code,
+                                {k: v for k, v in response.headers.items()
+                                 if k.lower().startswith(('x-ratelimit', 'retry-after', 'x-github-request-id'))},
+                                Importer._response_body(response))
+                    )
+
+                status = response.json()['status']
+                states[status_url] = status
+                if status == 'imported':
+                    print("Imported Issue:", response.json()['issue_url'].replace('api.github.com/repos/', 'github.com/'))
+                    return status_url, response
+                elif status == 'failed':
+                    failures[status_url] = response.json()
+                elif status != 'pending':
+                    raise RuntimeError(
+                        "Status check for GitHub issue import {} returned unexpected status: '{}'"
+                        .format(status_url, status)
+                    )
+            if len(failures) == len(states):
                 raise RuntimeError(
-                    "Failed to check GitHub issue import status url: {} due to unexpected HTTP status code: {}\n"
-                    "headers: {}\nbody: {}"
-                    .format(status_url, response.status_code,
-                            {k: v for k, v in response.headers.items()
-                             if k.lower().startswith(('x-ratelimit', 'retry-after', 'x-github-request-id'))},
-                            Importer._response_body(response))
+                    "Failed to import GitHub issue due to the following errors:\n{}"
+                    .format('\n'.join(str(errors) for errors in failures.values()))
                 )
-
-            status = response.json()['status']
-            last_state = status
-            if status != 'pending':
-                break
-
-        if status == 'imported':
-            print("Imported Issue:", response.json()['issue_url'].replace('api.github.com/repos/', 'github.com/'))
-        elif status == 'failed':
-            raise RuntimeError(
-                "Failed to import GitHub issue due to the following errors:\n{}"
-                .format(response.json())
-            )
-        else:
-            raise RuntimeError(
-                "Status check for GitHub issue import returned unexpected status: '{}'"
-                .format(status)
-            )
-        return response
 
     def convert_relationships_to_comments(self, issue):
         duplicates = issue['duplicates']
