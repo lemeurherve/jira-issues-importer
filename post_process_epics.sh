@@ -30,7 +30,7 @@ fi
 SEARCH_LIMIT=1000
 
 # TODO once search allows to check if there's a parent then skip those that already have a parent
-ALL_ISSUES_WITH_EPICS=$(gh search issues --repo "${github_repo}" --limit $SEARCH_LIMIT --match body --json title,number,labels,url -- 'jira_relationships_epic_key=')
+ALL_ISSUES_WITH_EPICS=$(gh_retry search issues --repo "${github_repo}" --limit $SEARCH_LIMIT --match body --json title,number,labels,url -- 'jira_relationships_epic_key=')
 
 if [ "$(echo "${ALL_ISSUES_WITH_EPICS}" | jq 'length')" -eq 0 ]; then
   echo "No issues found with epic relationships"
@@ -59,7 +59,7 @@ while IFS= read -r ISSUE_CHECKING; do
       exit 1
     fi
 
-    EPIC_ISSUES_JSON=$(gh search issues --repo "${github_repo}" --match body "jira_issue_is_epic_key=${JIRA_ISSUE_KEY}"  --json number,repository)
+    EPIC_ISSUES_JSON=$(gh_retry search issues --repo "${github_repo}" --match body "jira_issue_is_epic_key=${JIRA_ISSUE_KEY}"  --json number,repository)
     EPIC_ISSUE_NUMBER=$(echo "$EPIC_ISSUES_JSON" | jq '.[] | select(.repository.nameWithOwner == '\""${github_repo}"\"').number' | sort -u -r | head -1)
 
     PARENT_REPO_SLUG="${github_repo}"
@@ -92,11 +92,13 @@ while IFS= read -r ISSUE_CHECKING; do
 
       # if error contains text "Parent cannot have more than 100 sub-issues" ignore the error else fail
       # also skip if error is Issue may not contain duplicate sub-issues and Sub issue may only have one parent
-      gh sub-issue add "${PARENT_ISSUE}" "${CHILD_ISSUE}" 2>sub-issue-error.log || {
+      gh_retry sub-issue add "${PARENT_ISSUE}" "${CHILD_ISSUE}" 2>sub-issue-error.log || {
         if grep -q "Parent cannot have more than 100 sub-issues" sub-issue-error.log; then
           echo "Warning: Parent cannot have more than 100 sub-issues, skipping adding sub-issue"
         elif grep -q "Sub issue may only have one parent" sub-issue-error.log; then
           echo "Warning: Sub issue may only have one parent, skipping adding sub-issue"
+        elif grep -q "Issue may not contain duplicate sub-issues" sub-issue-error.log; then
+          echo "Warning: already a sub-issue of this parent (e.g. a retried request that had worked), skipping"
         else
           echo "Error adding sub-issue:"
           cat sub-issue-error.log
