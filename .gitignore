@@ -118,3 +118,6 @@ epic-stats-*.txt
 # Batched component mapping files
 components-*.txt
 !components.txt.example
+
+# Repositories unarchived by unarchive-repos.sh, to archive again
+unarchived-repos.txt

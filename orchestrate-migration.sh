@@ -417,7 +417,8 @@ while IFS=: read -r component github_repo || [ -n "$component" ]; do
   # Skip empty lines and comments
   [[ -z "$component" || "$component" =~ ^[[:space:]]*# ]] && continue
   
-  # Trim whitespace
+  # Drop a trailing "# comment" and trim whitespace
+  github_repo=${github_repo%%#*}
   component=$(echo "$component" | xargs)
   github_repo=$(echo "$github_repo" | xargs)
   
