@@ -225,6 +225,13 @@ process_component() {
   local component=$1
   local github_repo=$2
   local github_owner="$JIRA_MIGRATION_GITHUB_NAME"
+  # A repository given as owner/repo in the components file overrides JIRA_MIGRATION_GITHUB_NAME
+  # for this component only (each component is processed in its own subshell, see the main loop)
+  if [[ "$github_repo" == */* ]]; then
+    github_owner="${github_repo%%/*}"
+    github_repo="${github_repo#*/}"
+    export JIRA_MIGRATION_GITHUB_NAME="$github_owner"
+  fi
   local mapping_file="jira-keys-to-github-id_${JIRA_MIGRATION_CURRENT_DATETIME}.txt"
   
   log "=================================================="
@@ -237,7 +244,7 @@ process_component() {
   
   # Set component-specific environment variables
   export JIRA_MIGRATION_GITHUB_REPO="$github_repo"
-  export JIRA_MIGRATION_JQL_QUERY="project = ${JIRA_MIGRATION_JIRA_PROJECT_NAME} AND component in ($component) ORDER BY issuekey"
+  export JIRA_MIGRATION_JQL_QUERY="project = ${JIRA_MIGRATION_JIRA_PROJECT_NAME} AND component in (\"$component\") ORDER BY issuekey"
   export JIRA_MIGRATION_FILE_PATHS="jira_output/combined.xml"
   export JIRA_MIGRATION_JIRA_PROJECT_DESC=$JIRA_MIGRATION_GITHUB_REPO
   

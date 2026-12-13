@@ -33,7 +33,12 @@ echo "$(echo "$REPOS" | grep -c .) repositories in ${COMPONENTS_FILE}"
 
 while IFS= read -r REPO; do
   [ -z "$REPO" ] && continue
-  SLUG="${OWNER}/${REPO}"
+  # A repository given as owner/repo keeps its own owner
+  if [[ "$REPO" == */* ]]; then
+    SLUG="$REPO"
+  else
+    SLUG="${OWNER}/${REPO}"
+  fi
   ARCHIVED=$(gh_retry api "repos/${SLUG}" --jq '.archived')
   if [ "$ARCHIVED" != "true" ]; then
     echo "${SLUG}: not archived, leaving it alone"

@@ -6,9 +6,11 @@
 #   project = $JIRA_MIGRATION_JIRA_PROJECT_NAME AND component in ($COMPONENT_NAME) ORDER BY issuekey
 #
 # It will also be set as JIRA_MIGRATION_GITHUB_REPO for main.py
-# The GitHub organization is taken from JIRA_MIGRATION_GITHUB_NAME in .env
+# The GitHub organization is taken from JIRA_MIGRATION_GITHUB_NAME in .env,
+# unless the repository is given as ORG/REPO, which applies to that component only
 #
 # Examples:
 # core:jenkins
 # git-plugin:git-plugin
 # docker:docker-plugin
+# evergreen:jenkins-infra/evergreen
