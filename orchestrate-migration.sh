@@ -358,10 +358,11 @@ process_component() {
   # Step 7: Post-process issue types
   if should_run 7; then
     log ""
-    log "Step 7/10: Post-processing issue types..."
+    log "Step 7/10: Post-processing issue types and close reasons..."
     ./post_process_issues.sh "$github_owner" "$github_repo"
+    ./post_process_close_reasons.sh "$github_owner" "$github_repo"
   else
-    skip_step 7 "post-processing issue types"
+    skip_step 7 "post-processing issue types and close reasons"
   fi
   
   # Step 8: Add comments to Jira issues
