@@ -26,7 +26,7 @@ config = load_config([
     ("github_repo", "JIRA_MIGRATION_GITHUB_REPO", "GitHub repository name", "helpdesk"),
     ("github_pat", "JIRA_MIGRATION_GITHUB_ACCESS_TOKEN", "GitHub Personal Access Token", None),
     ("hosted_artifact_org_repo", "JIRA_MIGRATION_HOSTED_ARTIFACT_ORG_REPO", "Hosted artifacts org/repo", "jenkinsci/artifacts-from-jira-issues"),
-    ("redirection_service", "JIRA_MIGRATION_REDIRECTION_SERVICE", "URL of the redirection service (keep empty if none, ex of value: 'https://issue-redirect.jenkins.io')", None),
+    ("redirection_service", "JIRA_MIGRATION_REDIRECTION_SERVICE", "URL of the redirection service (keep empty if none, ex of value: 'https://issue-redirect.jenkins.io')", "https://issue-redirect.jenkins.io"),
     ("current_datetime", "JIRA_MIGRATION_CURRENT_DATETIME", "Current date time for files creation", now.strftime('%Y-%m-%d')),
 ])
 
